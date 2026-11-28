@@ -1,0 +1,125 @@
+# Biblioteca BUAP v2 — arquitectura de microservicios.
+# Levanta todo con:  docker compose up --build
+#
+# Solo se publican hacia tu computadora el cliente (5173), el gateway (3000),
+# PostgreSQL (5432) y Redis (6379). Los microservicios quedan en la red
+# interna de Docker: la única puerta de entrada es el gateway.
+#
+# Los secretos tienen valores por defecto para desarrollo local. Para
+# cambiarlos, copia .env.example como .env y edítalo.
+
+x-servicio-node: &servicio-node
+  restart: unless-stopped
+  environment: &entorno-comun
+    JWT_SECRET: ${JWT_SECRET:-secreto-local-solo-para-desarrollo}
+    CLAVE_INTERNA: ${CLAVE_INTERNA:-clave-interna-solo-para-desarrollo}
+    REDIS_URL: redis://redis:6379
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      TZ: America/Mexico_City
+      PGTZ: America/Mexico_City
+    ports:
+      - "5432:5432"
+    volumes:
+      - datos_postgres:/var/lib/postgresql/data
+      - ./db:/docker-entrypoint-initdb.d:ro   # crea bases, tablas y datos demo la primera vez
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres && psql -U postgres -lqt | grep -q prestamos_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api-gateway:
+    <<: *servicio-node
+    build: ./api-gateway
+    ports:
+      - "3000:3000"
+    environment:
+      <<: *entorno-comun
+      PORT: 3000
+    depends_on:
+      redis: { condition: service_healthy }
+
+  auth-service:
+    <<: *servicio-node
+    build: ./auth-service
+    environment:
+      <<: *entorno-comun
+      PORT: 3001
+      DATABASE_URL: postgresql://auth_user:auth_pass@postgres:5432/auth_db
+      REGISTRO_BIBLIOTECARIOS_HABILITADO: ${REGISTRO_BIBLIOTECARIOS_HABILITADO:-true}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  catalogo-service:
+    <<: *servicio-node
+    build: ./catalogo-service
+    environment:
+      <<: *entorno-comun
+      PORT: 3002
+      DATABASE_URL: postgresql://catalogo_user:catalogo_pass@postgres:5432/catalogo_db
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  prestatarios-service:
+    <<: *servicio-node
+    build: ./prestatarios-service
+    environment:
+      <<: *entorno-comun
+      PORT: 3003
+      DATABASE_URL: postgresql://prestatarios_user:prestatarios_pass@postgres:5432/prestatarios_db
+      PRESTAMOS_URL: http://prestamos-service:3004
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  prestamos-service:
+    <<: *servicio-node
+    build: ./prestamos-service
+    environment:
+      <<: *entorno-comun
+      PORT: 3004
+      DATABASE_URL: postgresql://prestamos_user:prestamos_pass@postgres:5432/prestamos_db
+      CATALOGO_URL: http://catalogo-service:3002
+      PRESTATARIOS_URL: http://prestatarios-service:3003
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  notificaciones-service:
+    <<: *servicio-node
+    build: ./notificaciones-service
+    environment:
+      <<: *entorno-comun
+      PORT: 3005
+    depends_on:
+      redis: { condition: service_healthy }
+
+  cliente:
+    build: ./cliente
+    restart: unless-stopped
+    ports:
+      - "5173:5173"
+    depends_on:
+      - api-gateway
+
+volumes:
+  datos_postgres:

@@ -1,0 +1,147 @@
+openapi: 3.0.3
+info:
+  title: auth-service
+  version: 2.0.0
+  description: |
+    Cuentas del personal bibliotecario (los únicos que inician sesión) y
+    emisión de tokens JWT.
+
+    - El token dura **8 horas** e incluye `id`, `email`, `nombre`, `rol` y `jti`.
+    - **Logout:** el `jti` se guarda en Redis (`lista_negra:<jti>`) hasta que
+      el token expira; el gateway rechaza los tokens de esa lista.
+    - **Límite de intentos:** 5 logins fallidos con el mismo correo lo
+      bloquean 15 minutos (`login:fallos:<correo>` en Redis).
+
+    Base de datos propia: `auth_db` (tabla `cuentas`).
+servers:
+  - url: http://localhost:3000
+    description: A través del API Gateway
+tags:
+  - name: Autenticación
+paths:
+  /api/auth/login:
+    post:
+      tags: [Autenticación]
+      summary: Iniciar sesión
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email, example: admin@biblioteca.buap.mx }
+                password: { type: string, format: password, example: Biblioteca2026 }
+      responses:
+        "200":
+          description: Sesión iniciada
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sesion" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429":
+          description: Demasiados intentos fallidos (bloqueo de 15 minutos)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /api/auth/registro-disponible:
+    get:
+      tags: [Autenticación]
+      summary: Indica si se pueden crear cuentas bibliotecarias
+      security: []
+      responses:
+        "200":
+          description: Estado del registro
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  disponible: { type: boolean }
+  /api/auth/registro:
+    post:
+      tags: [Autenticación]
+      summary: Registrar una cuenta bibliotecaria
+      description: Solo si `REGISTRO_BIBLIOTECARIOS_HABILITADO` lo permite. Abre la sesión al terminar.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nombre, email, password]
+              properties:
+                nombre: { type: string, maxLength: 150 }
+                email: { type: string, format: email }
+                password: { type: string, format: password, minLength: 8 }
+      responses:
+        "201":
+          description: Cuenta creada y sesión iniciada
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Sesion" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/auth/me:
+    get:
+      tags: [Autenticación]
+      summary: Datos de la cuenta de la sesión actual
+      responses:
+        "200":
+          description: Cuenta autenticada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  usuario: { $ref: "#/components/schemas/Cuenta" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/auth/logout:
+    post:
+      tags: [Autenticación]
+      summary: Cerrar sesión (invalida el token en Redis)
+      responses:
+        "200":
+          description: Sesión cerrada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mensaje: { type: string, example: Sesión cerrada. }
+        "401": { $ref: "#/components/responses/Error" }
+security:
+  - bearerAuth: []
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  responses:
+    Error:
+      description: Error con mensaje para el usuario
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+    Cuenta:
+      type: object
+      properties:
+        id: { type: integer }
+        nombre: { type: string }
+        email: { type: string }
+    Sesion:
+      type: object
+      properties:
+        token: { type: string, description: JWT para la cabecera Authorization }
+        usuario: { $ref: "#/components/schemas/Cuenta" }

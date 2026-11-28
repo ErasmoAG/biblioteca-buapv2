@@ -1,0 +1,227 @@
+openapi: 3.0.3
+info:
+  title: prestatarios-service
+  version: 2.0.0
+  description: |
+    **RF2** registro de prestatarios (las personas que reciben préstamos; no
+    inician sesión) con los perfiles del reglamento BUAP.
+
+    - El perfil determina el grupo de préstamo: `prepa_lic_tecnica` (15 días),
+      `posgrado` (20) e `investigador_instituto` (28). Los externos solo
+      consultan en sala.
+    - **Composición de datos:** los campos `prestamos_activos`,
+      `prestamos_vencidos` y `adeudo_pendiente` no están en esta base; se
+      piden a prestamos-service. Si ese servicio no responde, se muestran en 0.
+    - Base de datos propia: `prestatarios_db` (tabla `prestatarios`).
+
+    Se conserva la ruta `/api/usuarios` de la v1 para que el cliente no cambie.
+servers:
+  - url: http://localhost:3000
+    description: A través del API Gateway
+tags:
+  - name: Prestatarios
+  - name: Interno
+    description: Solo entre microservicios (cabecera x-clave-interna)
+paths:
+  /api/usuarios:
+    get:
+      tags: [Prestatarios]
+      summary: Listar prestatarios con filtros
+      parameters:
+        - { name: search, in: query, schema: { type: string }, description: Nombre o matrícula }
+        - { name: tipo_prestatario, in: query, schema: { $ref: "#/components/schemas/TipoPrestatario" } }
+        - { name: perfil_prestatario, in: query, schema: { $ref: "#/components/schemas/PerfilPrestatario" } }
+        - { name: vigencia, in: query, schema: { type: string, enum: [vigente, por_vencer, vencida, sin_vigencia] } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200":
+          description: Página de prestatarios
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  usuarios:
+                    type: array
+                    items: { $ref: "#/components/schemas/Prestatario" }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        "400": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [Prestatarios]
+      summary: Registrar prestatario
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PrestatarioEntrada" }
+      responses:
+        "201":
+          description: Prestatario creado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RespuestaPrestatario" }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/usuarios/estadisticas:
+    get:
+      tags: [Prestatarios]
+      summary: Totales para las tarjetas de la pantalla de usuarios
+      responses:
+        "200":
+          description: Estadísticas
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  estadisticas:
+                    type: object
+                    properties:
+                      total: { type: integer }
+                      internos: { type: integer }
+                      externos: { type: integer }
+                      credenciales_no_vigentes: { type: integer }
+                      credenciales_por_vencer: { type: integer }
+  /api/usuarios/{id}:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+    get:
+      tags: [Prestatarios]
+      summary: Detalle de un prestatario
+      responses:
+        "200":
+          description: Prestatario
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RespuestaPrestatario" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [Prestatarios]
+      summary: Modificar prestatario
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PrestatarioEntrada" }
+      responses:
+        "200":
+          description: Prestatario actualizado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RespuestaPrestatario" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [Prestatarios]
+      summary: Eliminar prestatario
+      description: Se rechaza si tiene préstamos activos o multas pendientes (se consulta a prestamos-service).
+      responses:
+        "204": { description: Eliminado }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /internal/prestatarios:
+    get:
+      tags: [Interno]
+      summary: Buscar prestatarios con su elegibilidad (máx. 20)
+      security: [{ claveInterna: [] }]
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Prestatarios
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  prestatarios:
+                    type: array
+                    items: { $ref: "#/components/schemas/PrestatarioElegibilidad" }
+  /internal/prestatarios/{id}:
+    get:
+      tags: [Interno]
+      summary: Prestatario con su elegibilidad para préstamo
+      security: [{ claveInterna: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/id" }
+      responses:
+        "200":
+          description: Prestatario
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  prestatario: { $ref: "#/components/schemas/PrestatarioElegibilidad" }
+        "404": { $ref: "#/components/responses/Error" }
+security:
+  - bearerAuth: []
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+    claveInterna: { type: apiKey, in: header, name: x-clave-interna }
+  parameters:
+    id: { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+  responses:
+    Error:
+      description: Error con mensaje para el usuario
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+    TipoPrestatario:
+      type: string
+      enum: [prepa_lic_tecnica, posgrado, investigador_instituto, externo]
+    PerfilPrestatario:
+      type: string
+      enum: [preparatoria, licenciatura, carrera_tecnica, egresado_pasante, intercambio,
+             trabajador_administrativo, jubilado, docente, maestria, doctorado,
+             investigador, estudiante_instituto, externo, pendiente_clasificacion]
+    PrestatarioEntrada:
+      type: object
+      required: [nombre, perfil_prestatario]
+      description: El tipo de prestatario se deduce del perfil. Los internos requieren matrícula o número de trabajador.
+      properties:
+        nombre: { type: string, maxLength: 150, example: Ana Martínez }
+        perfil_prestatario: { $ref: "#/components/schemas/PerfilPrestatario" }
+        matricula_o_num_trabajador: { type: string, maxLength: 30, example: BUAP-LIC-099 }
+        vigencia_credencial: { type: string, format: date, example: "2027-07-31" }
+        fecha_actualizacion_registro: { type: string, format: date }
+    Prestatario:
+      type: object
+      properties:
+        id: { type: integer }
+        nombre: { type: string }
+        rol: { type: string, example: prestatario }
+        tipo_prestatario: { $ref: "#/components/schemas/TipoPrestatario" }
+        perfil_prestatario: { $ref: "#/components/schemas/PerfilPrestatario" }
+        matricula_o_num_trabajador: { type: string, nullable: true }
+        vigencia_credencial: { type: string, format: date, nullable: true }
+        fecha_actualizacion_registro: { type: string, format: date, nullable: true }
+        fecha_registro: { type: string, format: date }
+        prestamos_activos: { type: integer, description: Viene de prestamos-service }
+        prestamos_vencidos: { type: integer, description: Viene de prestamos-service }
+        adeudo_pendiente: { type: string, example: "10.40", description: Viene de prestamos-service }
+    PrestatarioElegibilidad:
+      type: object
+      properties:
+        id: { type: integer }
+        nombre: { type: string }
+        tipo_prestatario: { $ref: "#/components/schemas/TipoPrestatario" }
+        perfil_prestatario: { $ref: "#/components/schemas/PerfilPrestatario" }
+        matricula_o_num_trabajador: { type: string, nullable: true }
+        credencial_vigente: { type: boolean }
+        registro_vigente: { type: boolean, description: Registro actualizado en el periodo escolar vigente }
+    RespuestaPrestatario:
+      type: object
+      properties:
+        usuario: { $ref: "#/components/schemas/Prestatario" }

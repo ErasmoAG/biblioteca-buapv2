@@ -1,0 +1,62 @@
+openapi: 3.0.3
+info:
+  title: notificaciones-service
+  version: 2.0.0
+  description: |
+    Servicio **asíncrono**: no recibe peticiones de otros servicios. Se
+    suscribe al canal `biblioteca:eventos` de Redis pub/sub y convierte cada
+    evento en un aviso: lo imprime en su log y guarda los últimos 50 en Redis
+    (`notificaciones:recientes`).
+
+    | Evento | Lo publica | Aviso |
+    |---|---|---|
+    | `prestamo.creado` | prestamos-service | Préstamo registrado y su vencimiento |
+    | `prestamo.renovado` | prestamos-service | Nuevo vencimiento |
+    | `prestamo.devuelto` | prestamos-service | Devolución a tiempo o con multa |
+    | `multa.pagada` | prestamos-service | Pago registrado |
+
+    Formato de cada mensaje del canal:
+    `{ "tipo": "prestamo.creado", "fecha": "2026-11-27T22:10:00.000Z", "datos": { ... } }`
+
+    Para ver los avisos en vivo: `docker compose logs -f notificaciones-service`.
+servers:
+  - url: http://localhost:3000
+    description: A través del API Gateway
+tags:
+  - name: Notificaciones
+paths:
+  /api/notificaciones:
+    get:
+      tags: [Notificaciones]
+      summary: Últimos 50 avisos generados
+      responses:
+        "200":
+          description: Avisos, del más reciente al más antiguo
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  notificaciones:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        tipo: { type: string, example: prestamo.creado }
+                        fecha: { type: string, format: date-time }
+                        mensaje:
+                          type: string
+                          example: 'Préstamo registrado: "El principito" para Ana Martínez. Vence el 2026-12-12.'
+        "401":
+          description: Sin sesión
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+security:
+  - bearerAuth: []
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }

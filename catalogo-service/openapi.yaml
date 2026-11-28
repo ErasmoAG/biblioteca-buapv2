@@ -1,0 +1,244 @@
+openapi: 3.0.3
+info:
+  title: catalogo-service
+  version: 2.0.0
+  description: |
+    **RF1** alta, edición y baja de materiales, y **RF5** búsqueda con filtros
+    combinables.
+
+    - **Caché cache-aside (Redis):** las búsquedas se guardan 60 s y las
+      categorías 5 min. Cualquier cambio en el catálogo (incluidos préstamos y
+      devoluciones) incrementa `catalogo:version` e invalida la caché.
+    - Base de datos propia: `catalogo_db` (tabla `materiales`).
+
+    Las rutas **Interno** solo las usa prestamos-service dentro de la red de
+    Docker; el gateway no las expone, así que "Try it out" no funciona con ellas.
+servers:
+  - url: http://localhost:3000
+    description: A través del API Gateway
+tags:
+  - name: Catálogo
+  - name: Interno
+    description: Solo entre microservicios (cabecera x-clave-interna)
+paths:
+  /api/materiales:
+    get:
+      tags: [Catálogo]
+      summary: Buscar materiales (RF5)
+      parameters:
+        - { name: search, in: query, schema: { type: string }, description: Título, autor, signatura, marca, modelo o número de serie }
+        - { name: tipo, in: query, schema: { $ref: "#/components/schemas/TipoMaterial" } }
+        - { name: categoria, in: query, schema: { type: string } }
+        - { name: disponibilidad, in: query, schema: { type: string, enum: [disponibles, agotados] } }
+        - { name: solo_consulta, in: query, schema: { type: string, enum: ["true", "false"] } }
+        - { $ref: "#/components/parameters/limit" }
+        - { $ref: "#/components/parameters/offset" }
+      responses:
+        "200":
+          description: Página de resultados
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  materiales:
+                    type: array
+                    items: { $ref: "#/components/schemas/Material" }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        "400": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [Catálogo]
+      summary: Registrar material (RF1)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MaterialEntrada" }
+      responses:
+        "201":
+          description: Material creado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RespuestaMaterial" }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/materiales/categorias:
+    get:
+      tags: [Catálogo]
+      summary: Categorías existentes
+      responses:
+        "200":
+          description: Lista de categorías
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  categorias:
+                    type: array
+                    items: { type: string }
+  /api/materiales/{id}:
+    parameters:
+      - { $ref: "#/components/parameters/id" }
+    get:
+      tags: [Catálogo]
+      summary: Detalle de un material
+      responses:
+        "200":
+          description: Material
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RespuestaMaterial" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [Catálogo]
+      summary: Modificar material (RF1)
+      description: No permite dejar el total por debajo de los ejemplares prestados ni cambiar el tipo con préstamos activos.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MaterialEntrada" }
+      responses:
+        "200":
+          description: Material actualizado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RespuestaMaterial" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [Catálogo]
+      summary: Dar de baja material (RF1)
+      description: Se rechaza si tiene ejemplares prestados.
+      responses:
+        "204": { description: Eliminado }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /internal/materiales/prestables:
+    get:
+      tags: [Interno]
+      summary: Materiales que se pueden prestar a domicilio (máx. 20)
+      security: [{ claveInterna: [] }]
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Materiales con ejemplares disponibles y que no son de consulta en sala
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  materiales:
+                    type: array
+                    items: { $ref: "#/components/schemas/Material" }
+  /internal/materiales/{id}:
+    get:
+      tags: [Interno]
+      summary: Detalle de un material
+      security: [{ claveInterna: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/id" }
+      responses:
+        "200":
+          description: Material
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RespuestaMaterial" }
+        "404": { $ref: "#/components/responses/Error" }
+  /internal/materiales/{id}/reservar:
+    post:
+      tags: [Interno]
+      summary: Descontar un ejemplar (paso de la saga de préstamo)
+      description: UPDATE atómico; falla con 409 si ya no hay ejemplares.
+      security: [{ claveInterna: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/id" }
+      responses:
+        "200":
+          description: Ejemplar reservado
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RespuestaMaterial" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /internal/materiales/{id}/liberar:
+    post:
+      tags: [Interno]
+      summary: Regresar un ejemplar (devolución o compensación)
+      security: [{ claveInterna: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/id" }
+      responses:
+        "200":
+          description: Disponibilidad actualizada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ejemplares_disponibles: { type: integer }
+        "404": { $ref: "#/components/responses/Error" }
+security:
+  - bearerAuth: []
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+    claveInterna: { type: apiKey, in: header, name: x-clave-interna }
+  parameters:
+    id: { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+    offset: { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+  responses:
+    Error:
+      description: Error con mensaje para el usuario
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+    TipoMaterial:
+      type: string
+      enum: [libro, tesis, revista, material_especial, cd, dvd, ipad, equipo_computo]
+    MaterialEntrada:
+      type: object
+      required: [tipo, titulo]
+      description: |
+        Los campos obligatorios dependen del tipo: libros y tesis requieren
+        autor; tesis requiere año y grado académico; iPad y equipo requieren
+        marca, modelo y número de serie (y siempre tienen 1 ejemplar). Tesis,
+        revistas y material especial son siempre de consulta en sala.
+      properties:
+        tipo: { $ref: "#/components/schemas/TipoMaterial" }
+        titulo: { type: string, maxLength: 200, example: El principito }
+        autor: { type: string, maxLength: 150, example: Antoine de Saint-Exupéry }
+        categoria: { type: string, maxLength: 100, example: Literatura }
+        editorial: { type: string, maxLength: 120 }
+        anio: { type: integer, minimum: 1400, maximum: 2100 }
+        isbn_issn: { type: string, maxLength: 20 }
+        grado_academico: { type: string, enum: [licenciatura, maestria, doctorado] }
+        marca: { type: string, maxLength: 60 }
+        modelo: { type: string, maxLength: 60 }
+        numero_serie: { type: string, maxLength: 80 }
+        dias_prestamo: { type: integer, minimum: 1, description: Solo equipos }
+        ejemplares_totales: { type: integer, minimum: 1, example: 3 }
+        solo_consulta: { type: boolean }
+    Material:
+      allOf:
+        - $ref: "#/components/schemas/MaterialEntrada"
+        - type: object
+          properties:
+            id: { type: integer }
+            signatura: { type: string, nullable: true }
+            ejemplares_disponibles: { type: integer }
+    RespuestaMaterial:
+      type: object
+      properties:
+        material: { $ref: "#/components/schemas/Material" }

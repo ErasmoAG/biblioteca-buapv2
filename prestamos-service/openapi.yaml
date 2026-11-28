@@ -1,0 +1,332 @@
+openapi: 3.0.3
+info:
+  title: prestamos-service
+  version: 2.0.0
+  description: |
+    **RF3** préstamos y renovaciones, **RF4** devoluciones y multas.
+
+    Reglas BUAP: máximo 15 préstamos activos, plazo de 15/20/28 días según el
+    grupo (los equipos usan su `dias_prestamo`), hasta 2 renovaciones de 5 días
+    antes del vencimiento y multa de **$1.30 MXN por día** de atraso.
+
+    **Préstamo como saga:**
+    1. Candado en Redis para el prestatario (`SET NX PX`).
+    2. Valida al prestatario (prestatarios-service) y sus préstamos y multas (local).
+    3. catalogo-service descuenta un ejemplar.
+    4. Guarda el préstamo. Si falla, **compensa** regresando el ejemplar.
+    5. Publica `prestamo.creado` en Redis pub/sub.
+
+    **Eventos publicados** (canal `biblioteca:eventos`): `prestamo.creado`,
+    `prestamo.renovado`, `prestamo.devuelto` y `multa.pagada`.
+
+    Base de datos propia: `prestamos_db` (tablas `prestamos` y `multas`).
+servers:
+  - url: http://localhost:3000
+    description: A través del API Gateway
+tags:
+  - name: Préstamos
+  - name: Multas
+  - name: Opciones del formulario
+  - name: Interno
+    description: Solo entre microservicios (cabecera x-clave-interna)
+paths:
+  /api/prestamos:
+    get:
+      tags: [Préstamos]
+      summary: Historial de préstamos
+      parameters:
+        - { name: search, in: query, schema: { type: string }, description: Prestatario, matrícula, título, autor o signatura }
+        - { name: estado, in: query, schema: { type: string, enum: [pendientes, activos, vencidos, devueltos] } }
+        - { $ref: "#/components/parameters/limit" }
+        - { $ref: "#/components/parameters/offset" }
+      responses:
+        "200":
+          description: Página de préstamos
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  prestamos:
+                    type: array
+                    items: { $ref: "#/components/schemas/Prestamo" }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        "400": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [Préstamos]
+      summary: Registrar préstamo (RF3)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id_usuario, id_material]
+              properties:
+                id_usuario: { type: integer, example: 1, description: id del prestatario }
+                id_material: { type: integer, example: 4 }
+      responses:
+        "201":
+          description: Préstamo registrado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  prestamo:
+                    allOf:
+                      - $ref: "#/components/schemas/Prestamo"
+                      - type: object
+                        properties:
+                          dias_plazo: { type: integer, example: 15 }
+        "400": { $ref: "#/components/responses/Error" }
+        "403":
+          description: Prestatario externo (solo consulta en sala)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: |
+            Regla de negocio incumplida (credencial vencida, préstamos vencidos,
+            multas pendientes, límite de 15, material de consulta o agotado) o
+            hay otra operación en curso para el mismo prestatario (candado).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: catalogo-service o prestatarios-service no responden
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /api/prestamos/{id}/renovar:
+    post:
+      tags: [Préstamos]
+      summary: Renovar préstamo 5 días (máx. 2 veces, antes de vencer)
+      parameters:
+        - { $ref: "#/components/parameters/id" }
+      responses:
+        "200":
+          description: Préstamo renovado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  prestamo:
+                    allOf:
+                      - $ref: "#/components/schemas/Prestamo"
+                      - type: object
+                        properties:
+                          dias_extension: { type: integer, example: 5 }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/prestamos/{id}/devolver:
+    post:
+      tags: [Préstamos]
+      summary: Registrar devolución (RF4)
+      description: Calcula la multa si hubo atraso y pide a catalogo-service que regrese el ejemplar.
+      parameters:
+        - { $ref: "#/components/parameters/id" }
+      responses:
+        "200":
+          description: Devolución registrada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  prestamo: { $ref: "#/components/schemas/Prestamo" }
+                  multa:
+                    nullable: true
+                    allOf:
+                      - $ref: "#/components/schemas/MultaBasica"
+                  ejemplares_disponibles: { type: integer, nullable: true }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/prestamos/multas:
+    get:
+      tags: [Multas]
+      summary: Listar multas
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+        - { name: estado, in: query, schema: { type: string, enum: [pendientes, pagadas] } }
+        - { $ref: "#/components/parameters/limit" }
+        - { $ref: "#/components/parameters/offset" }
+      responses:
+        "200":
+          description: Página de multas
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  multas:
+                    type: array
+                    items: { $ref: "#/components/schemas/Multa" }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+  /api/prestamos/multas/{id}/pagar:
+    post:
+      tags: [Multas]
+      summary: Registrar el pago de una multa
+      parameters:
+        - { $ref: "#/components/parameters/id" }
+      responses:
+        "200":
+          description: Multa pagada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  multa: { $ref: "#/components/schemas/Multa" }
+                  ya_estaba_pagada: { type: boolean }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/prestamos/opciones/prestatarios:
+    get:
+      tags: [Opciones del formulario]
+      summary: Prestatarios para el formulario de préstamo (máx. 20)
+      description: Combina los datos de prestatarios-service con los préstamos y adeudos de este servicio.
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Prestatarios con elegibilidad y resumen
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  prestatarios:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: "#/components/schemas/Resumen"
+                        - type: object
+                          properties:
+                            id: { type: integer }
+                            nombre: { type: string }
+                            perfil_prestatario: { type: string }
+                            credencial_vigente: { type: boolean }
+                            registro_vigente: { type: boolean }
+  /api/prestamos/opciones/materiales:
+    get:
+      tags: [Opciones del formulario]
+      summary: Materiales prestables (los obtiene de catalogo-service)
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Materiales con ejemplares disponibles
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  materiales:
+                    type: array
+                    items: { type: object }
+  /internal/prestamos/resumen-prestatarios:
+    post:
+      tags: [Interno]
+      summary: Préstamos activos, vencidos y adeudo de varios prestatarios
+      security: [{ claveInterna: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ids:
+                  type: array
+                  maxItems: 200
+                  items: { type: integer }
+                  example: [1, 2, 5]
+      responses:
+        "200":
+          description: Resumen por id de prestatario (solo aparecen los que tienen préstamos)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  resumen:
+                    type: object
+                    additionalProperties: { $ref: "#/components/schemas/Resumen" }
+        "400": { $ref: "#/components/responses/Error" }
+security:
+  - bearerAuth: []
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+    claveInterna: { type: apiKey, in: header, name: x-clave-interna }
+  parameters:
+    id: { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+    offset: { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+  responses:
+    Error:
+      description: Error con mensaje para el usuario
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+    Resumen:
+      type: object
+      properties:
+        prestamos_activos: { type: integer }
+        prestamos_vencidos: { type: integer }
+        adeudo_pendiente: { type: string, example: "10.40" }
+        multas_pendientes: { type: integer }
+    Prestamo:
+      type: object
+      description: Los campos usuario_* y material_* son una copia guardada al prestar (no hay JOIN entre bases).
+      properties:
+        id: { type: integer }
+        id_usuario: { type: integer }
+        id_material: { type: integer }
+        fecha_prestamo: { type: string, format: date }
+        fecha_vencimiento: { type: string, format: date }
+        fecha_devolucion: { type: string, format: date, nullable: true }
+        renovaciones_usadas: { type: integer }
+        estado: { type: string, enum: [activo, vencido, devuelto] }
+        dias_atraso: { type: integer }
+        multa_estimada: { type: number, description: Solo en el listado }
+        usuario_nombre: { type: string }
+        perfil_prestatario: { type: string }
+        matricula_o_num_trabajador: { type: string, nullable: true }
+        material_tipo: { type: string }
+        material_titulo: { type: string }
+        material_autor: { type: string, nullable: true }
+        material_marca: { type: string, nullable: true }
+        material_modelo: { type: string, nullable: true }
+        adeudo_pendiente: { type: string }
+        multas_pendientes: { type: integer }
+    MultaBasica:
+      type: object
+      properties:
+        id: { type: integer }
+        id_prestamo: { type: integer }
+        dias_atraso: { type: integer }
+        monto: { type: string, example: "6.50" }
+        pagada: { type: boolean }
+    Multa:
+      allOf:
+        - $ref: "#/components/schemas/MultaBasica"
+        - type: object
+          properties:
+            usuario_nombre: { type: string }
+            matricula_o_num_trabajador: { type: string, nullable: true }
+            material_titulo: { type: string }
+            fecha_vencimiento: { type: string, format: date }
+            fecha_devolucion: { type: string, format: date, nullable: true }

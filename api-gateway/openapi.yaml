@@ -1,0 +1,46 @@
+openapi: 3.0.3
+info:
+  title: api-gateway
+  version: 2.0.0
+  description: |
+    Único punto de entrada del sistema (puerto 3000). No tiene base de datos.
+
+    1. Valida el JWT de cada petición a `/api/...` (salvo login, registro y
+       registro-disponible) y revisa que no esté en la lista negra de Redis.
+    2. Reenvía la petición al microservicio según el prefijo:
+
+    | Prefijo | Microservicio |
+    |---|---|
+    | `/api/auth` | auth-service |
+    | `/api/materiales` | catalogo-service |
+    | `/api/usuarios` | prestatarios-service |
+    | `/api/prestamos` | prestamos-service |
+    | `/api/notificaciones` | notificaciones-service |
+
+    Las rutas `/internal/...` de los servicios **no** se exponen.
+
+    **Cómo probar con "Try it out":** ejecuta `POST /api/auth/login` en
+    *auth-service*, copia el `token`, pulsa **Authorize** y pégalo. La sesión
+    se mantiene al cambiar de servicio en el selector de arriba.
+servers:
+  - url: http://localhost:3000
+tags:
+  - name: Gateway
+paths:
+  /api/salud:
+    get:
+      tags: [Gateway]
+      summary: Estado de cada microservicio
+      security: []
+      responses:
+        "200":
+          description: Estado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  gateway: { type: string, example: activo }
+                  servicios:
+                    type: object
+                    additionalProperties: { type: string, example: activo }

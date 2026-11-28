@@ -1,0 +1,17 @@
+{
+  "name": "notificaciones-service",
+  "version": "2.0.0",
+  "description": "Escucha los eventos de Redis pub/sub y genera avisos",
+  "main": "index.js",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test \"tests/*.test.js\""
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "redis": "^6.4.0"
+  }
+}
